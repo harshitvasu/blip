@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>True Image Encryptor</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f4f9;
+            color: #333;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        .container {
+            width: 100%;
+            max-width: 900px;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+        }
+        .workspaces {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+        @media (max-width: 768px) {
+            .workspaces { flex-direction: column; }
+        }
+        .box {
+            flex: 1;
+            min-height: 300px;
+            border: 2px dashed #ccc;
+            border-radius: 6px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background-color: #fafafa;
+            position: relative;
+            text-align: center;
+            padding: 10px;
+        }
+        .box.dragover {
+            background-color: #e3f2fd;
+            border-color: #2196F3;
+        }
+        canvas {
+            max-width: 100%;
+            max-height: 350px;
+            display: none;
+            border-radius: 4px;
+        }
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            justify-content: center;
+            background: #eee;
+            padding: 15px;
+            border-radius: 6px;
+        }
+        input[type="password"] {
+            padding: 8px;
+            font-size: 14px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            width: 200px;
+        }
+        button {
+            padding: 8px 16px;
+            font-size: 14px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background 0.2s;
+        }
+        .btn-select { background-color: #e0e0e0; color: #333; }
+        .btn-select:hover { background-color: #d0d0d0; }
+        .btn-transform { background-color: #e53935; color: white; }
+        .btn-transform:hover { background-color: #c62828; }
+        .btn-export { background-color: #2196F3; color: white; }
+        .btn-export:hover { background-color: #1e88e5; }
+        
+        #fileInput { display: none; }
+        .placeholder-text { color: #888; pointer-events: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2 style="text-align: center; margin-top: 0;">True Image Encryptor (AES-CTR)</h2>
+    
+    <div class="workspaces">
+        <div class="box" id="dropZone">
+            <div class="placeholder-text" id="inputPlaceholder">
+                Drag & Drop Image Here<br>or Click "Select Image"
+            </div>
+            <canvas id="inputCanvas"></canvas>
+        </div>
+
+        <div class="box">
+            <div class="placeholder-text" id="outputPlaceholder">
+                Transformed Image<br>Will Appear Here
+            </div>
+            <canvas id="outputCanvas"></canvas>
+        </div>
+    </div>
+
+    <div class="controls">
+        <label for="passkey"><strong>Passkey:</strong></label>
+        <input type="password" id="passkey" placeholder="Enter secret key...">
+        
+        <input type="file" id="fileInput" accept="image/png, image/jpeg, image/bmp">
+        <button class="btn-select" onclick="document.getElementById('fileInput').click()">Select Image</button>
+        <button class="btn-transform" onclick="transformImage()">Scramble / Decode</button>
+        <button class="btn-export" onclick="exportImage()">Export Image</button>
+    </div>
+</div>
+
+<script>
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const inputCanvas = document.getElementById('inputCanvas');
+    const outputCanvas = document.getElementById('outputCanvas');
+    const inputCtx = inputCanvas.getContext('2d');
+    const outputCtx = outputCanvas.getContext('2d');
+    const inputPlaceholder = document.getElementById('inputPlaceholder');
+    const outputPlaceholder = document.getElementById('outputPlaceholder');
+    
+    let originalImageLoaded = false;
+    let transformedImageReady = false;
+
+    // Drag and Drop Handlers
+    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone.addEventListener('dragleave', () => { dropZone.classList.remove('dragover'); });
+    dropZone.addEventListener('drop', (e) => {
+        e.preventDefault(); dropZone.classList.remove('dragover');
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) loadImage(e.dataTransfer.files[0]);
+    });
+    fileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) loadImage(e.target.files[0]);
+    });
+
+    function loadImage(file) {
+        if (!file.type.match('image.*')) { alert('Please drop an image file.'); return; }
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            const img = new Image();
+            img.onload = () => {
+                inputCanvas.width = img.width;
+                inputCanvas.height = img.height;
+                inputCtx.drawImage(img, 0, 0);
+                inputCanvas.style.display = 'block';
+                inputPlaceholder.style.display = 'none';
+                outputCanvas.style.display = 'none';
+                outputPlaceholder.style.display = 'block';
+                originalImageLoaded = true;
+                transformedImageReady = false;
+            };
+            img.src = event.target.result;
+        };
+        reader.readAsDataURL(file);
+    }
+
+    // Generate a secure AES CryptoKey and Keystream
+    async function generateKeystream(passkey, length) {
+        const encoder = new TextEncoder();
+        const passkeyData = encoder.encode(passkey);
+        
+        // Hash the passkey into a 256-bit (32-byte) key
+        const hashBuffer = await crypto.subtle.digest('SHA-256', passkeyData);
+        
+        // Import it as an AES-CTR key
+        const cryptoKey = await crypto.subtle.importKey(
+            'raw', hashBuffer, { name: 'AES-CTR' }, false, ['encrypt']
+        );
+
+        // We use the first 16 bytes of the hash as the Initialization Vector (IV)
+        // This ensures the same passkey ALWAYS generates the exact same static noise
+        const iv = new Uint8Array(hashBuffer.slice(0, 16));
+
+        // Create an empty buffer exactly the size of our image data
+        const emptyBuffer = new Uint8Array(length);
+
+        // Encrypting an empty buffer generates a pure "keystream" of random data
+        const encryptedBuffer = await crypto.subtle.encrypt(
+            { name: 'AES-CTR', counter: iv, length: 64 },
+            cryptoKey,
+            emptyBuffer
+        );
+
+        return new Uint8Array(encryptedBuffer);
+    }
+
+    async function transformImage() {
+        if (!originalImageLoaded) { alert("Please load an image first."); return; }
+        const passkey = document.getElementById('passkey').value;
+        if (!passkey) { alert("Please enter a passkey."); return; }
+
+        try {
+            outputCanvas.width = inputCanvas.width;
+            outputCanvas.height = inputCanvas.height;
+
+            const imageData = inputCtx.getImageData(0, 0, inputCanvas.width, inputCanvas.height);
+            const data = imageData.data;
+            
+            // Get a cryptographically secure random keystream that matches the exact length of the image
+            const keystream = await generateKeystream(passkey, data.length);
+            
+            // Apply the true AES-CTR stream cipher
+            for (let i = 0; i < data.length; i += 4) {
+                // XOR the RGB channels with the unique cryptographic stream
+                data[i]     = data[i]     ^ keystream[i];     // Red
+                data[i + 1] = data[i + 1] ^ keystream[i + 1]; // Green
+                data[i + 2] = data[i + 2] ^ keystream[i + 2]; // Blue
+                
+                // Force alpha to be fully visible so the noise renders
+                data[i + 3] = 255; 
+            }
+
+            outputCtx.putImageData(imageData, 0, 0);
+            outputCanvas.style.display = 'block';
+            outputPlaceholder.style.display = 'none';
+            transformedImageReady = true;
+
+        } catch (error) {
+            console.error(error);
+            alert("An error occurred during transformation.");
+        }
+    }
+
+    function exportImage() {
+        if (!transformedImageReady) { alert("No transformed image to export."); return; }
+        const dataUrl = outputCanvas.toDataURL("image/png");
+        const link = document.createElement('a');
+        link.download = 'hoch_poch_encrypted.png';
+        link.href = dataUrl;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    }
+</script>
+
+</body>
+</html>
